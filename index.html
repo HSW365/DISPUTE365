@@ -331,7 +331,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 <section id="tracker"><div class="wrap">
   <div class="eyebrow">Pro · Round tracker</div>
   <h2>Every round. Every deadline.</h2>
-  <p class="sub">Bureaus have 30 days to respond once they receive your dispute. Log each letter when you mail it and DISPUTE365 counts down for you.</p>
+  <p class="sub">Bureaus have 30 days to respond once they receive your dispute. Log each letter when you mail it for an estimated reminder; the legal deadline depends on receipt and applicable extensions.</p>
   <div class="panel" id="trk"><div class="empty">Sign in with a Pro plan to track your dispute rounds.</div></div>
 </div></section>
 
@@ -420,7 +420,7 @@ footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
       <div style="margin-bottom:8px">Send <b id="payAmt">$14.99</b> to:</div>
       <div>CashApp <b>$hsw365</b></div>
       <div>Zelle <b>856-796-8081</b></div>
-      <div class="acct" style="margin-top:8px">Put your email in the payment note. Access starts right away and is confirmed within 24 hours.</div>
+      <div class="acct" style="margin-top:8px">Put your email in the payment note. Payment is subject to verification.</div>
     </div>
     <div class="tabs" id="mTabs"><button data-m="cashapp" class="on">I paid with CashApp</button><button data-m="zelle">Zelle</button></div>
     <div><label class="f" id="refLbl">Your $cashtag</label><input id="payRef" placeholder="$yourcashtag"></div>
@@ -602,15 +602,16 @@ $("#scanPaste").onclick=()=>{const t=$("#paste").value;if(t.trim().length<40)ret
 
 /* ---------- profile (local only) ---------- */
 const PF=["name","addr1","addr2","city","state","zip","phone"];
-const saved=store.get("d365_profile",{});PF.forEach(k=>{$("#p_"+k).value=saved[k]||"";$("#p_"+k).addEventListener("input",()=>{const p={};PF.forEach(z=>p[z]=$("#p_"+z).value);store.set("d365_profile",p)})});
+try{localStorage.removeItem("d365_profile")}catch{}
 const profile=()=>{const p={};[...PF,"dob","ssn4"].forEach(k=>p[k]=$("#p_"+k).value.trim());p.email=session?.user?.email||"";return p};
 
 /* ---------- auth ---------- */
-let mode="in";
+let mode="in", recovering=false;
 $$("#mAuth .tabs button").forEach(b=>b.onclick=()=>{mode=b.dataset.mode;$$("#mAuth .tabs button").forEach(z=>z.classList.toggle("on",z===b));$("#authTitle").textContent=mode==="in"?"Sign in":"Create account";$("#aGo").textContent=mode==="in"?"Sign in":"Create account";$("#aPass").autocomplete=mode==="in"?"current-password":"new-password"});
 $("#navAuth").onclick=()=>{if(session)return signOut();open("#mAuth")};
 $("#aGo").onclick=async()=>{
   const email=$("#aEmail").value.trim(),password=$("#aPass").value;$("#aErr").textContent="";
+  if(recovering){if(password.length<8)return $("#aErr").textContent="Password needs 8+ characters.";$("#aGo").disabled=true;try{const {error}=await sb.auth.updateUser({password});if(error)throw error;recovering=false;$("#aPass").value="";shut("#mAuth");toast("Password updated")}catch(e){$("#aErr").textContent=e.message}finally{$("#aGo").disabled=false}return}
   if(!/^\S+@\S+\.\S+$/.test(email))return $("#aErr").textContent="Enter a valid email.";
   if(password.length<8)return $("#aErr").textContent="Password needs 8+ characters.";
   $("#aGo").disabled=true;
@@ -621,10 +622,11 @@ $("#aGo").onclick=async()=>{
   shut("#mAuth");toast("Signed in");afterAuth?.();afterAuth=null;
 };
 $("#aReset").onclick=async()=>{const email=$("#aEmail").value.trim();if(!email)return $("#aErr").textContent="Enter your email first.";const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});$("#aErr").innerHTML=error?esc(error.message):'<span class="ok">Reset link sent.</span>'};
-async function signOut(){await sb.auth.signOut();toast("Signed out")}
+function clearPrivate(){items=[];lastLetters=[];[...PF,"dob","ssn4"].forEach(k=>{$("#p_"+k).value=""});$("#paste").value="";$("#out").replaceChildren();$("#printArea").replaceChildren();document.querySelectorAll("input[type=file],input[type=password]").forEach(e=>e.value="");afterAuth=null;renderItems()}
+async function signOut(){const {error}=await sb.auth.signOut();if(error)return toast("Sign out failed. Try again.");clearPrivate();toast("Signed out")}
 let afterAuth=null;
 const needAuth=fn=>{if(session)return fn();afterAuth=fn;showJoin()};
-sb.auth.onAuthStateChange((_e,s)=>{session=s;refresh()});
+sb.auth.onAuthStateChange((event,s)=>{const previous=session?.user?.id;session=s;setTimeout(()=>{if(event==="SIGNED_OUT"||(previous&&previous!==s?.user?.id))clearPrivate();if(event==="PASSWORD_RECOVERY"){open("#mAuth");$("#authTitle").textContent="Set new password";$("#aGo").textContent="Update password";$("#aPass").autocomplete="new-password";recovering=true}refresh()},0)});
 
 async function refresh(){
   $("#join").classList.toggle("hidden",!!session);$("#heroScan").classList.toggle("hidden",!session);
@@ -649,7 +651,7 @@ $("#payClaim").onclick=async()=>{
   const {error}=await sb.rpc("d365_pay_claim",{p_method:payMethod,p_ref:$("#payRef").value,p_plan:payPlan});
   $("#payClaim").disabled=false;
   if(error)return $("#pErr").textContent=error.message;
-  shut("#mPay");toast("Payment logged. Your plan is active.");refresh();
+  shut("#mPay");toast("Payment claim submitted. Check your membership status.");refresh();
 };
 $("#payCard").onclick=()=>billing("checkout");
 async function billing(a){
@@ -669,7 +671,7 @@ function jRender(){
   $("#jPayBox").classList.toggle("hidden",!paid);
   $("#jRefWrap").classList.toggle("hidden",jMethod==="card");
   $("#jPayInfo").innerHTML=jMethod==="card"?`Pay <b>${PRICE[jPlan]}/mo</b> by card on the next screen. Cancel any time.`
-    :`Send <b>${PRICE[jPlan]||""}</b> to ${jMethod==="cashapp"?"CashApp <b>$hsw365</b>":"Zelle <b>856-796-8081</b>"} with your email in the note. Access starts right away.`;
+    :`Send <b>${PRICE[jPlan]||""}</b> to ${jMethod==="cashapp"?"CashApp <b>$hsw365</b>":"Zelle <b>856-796-8081</b>"} with your email in the note. Payment is subject to verification.`;
   $("#jRefLbl").textContent=jMethod==="cashapp"?"Your $cashtag":"Name on your Zelle account";
   $("#jRef").placeholder=jMethod==="cashapp"?"$yourcashtag":"First Last";
   $("#jGo").textContent=paid?`Create account & unlock ${jPlan==="pro"?"Pro":"Basic"}`:"Create free account";
@@ -702,7 +704,7 @@ $("#jGo").onclick=async()=>{
       await sb.rpc("d365_status");
       const {error}=await sb.rpc("d365_pay_claim",{p_method:jMethod,p_ref:ref,p_plan:jPlan});
       if(error&&!/already being confirmed/i.test(error.message))throw new Error(error.message);
-      toast("You're in. "+(jPlan==="pro"?"Pro":"Basic")+" is active.");
+      toast("Payment claim submitted. Check your membership status.");
     }else toast("You're in. Upload your report to scan it free.");
     await refresh();
     if(afterAuth){const f=afterAuth;afterAuth=null;f()}else $("#app").scrollIntoView({behavior:"smooth"});
@@ -712,7 +714,7 @@ $("#jGo").onclick=async()=>{
 $$("[data-join]").forEach(a=>a.onclick=e=>{e.preventDefault();showJoin(a.dataset.join)});
 window.jReady=true;jRender();
 if(location.hash==="#signup")setTimeout(()=>showJoin(),700);
-if(location.hash==="#paid")setTimeout(()=>toast("Payment received. Welcome to DISPUTE365."),600);
+if(location.hash==="#paid")setTimeout(()=>toast("Checking membership status."),600);
 
 /* ---------- generate ---------- */
 let lastLetters=[];
@@ -729,7 +731,7 @@ async function generate(){
     if(r.status===402)return openPay(j.error==="pro"?"pro":"basic","Pick a plan to unlock your letters.");
     if(!r.ok)return toast(j.error||"Could not write letters");
     lastLetters=j.letters;renderLetters();
-  }finally{btn.disabled=false;btn.textContent="Generate letters"}
+  }catch(e){toast("Could not generate letters. Check your connection and try again.")}finally{btn.disabled=false;btn.textContent="Generate letters"}
 }
 function renderLetters(){
   const pro=member?.plan==="pro";
@@ -767,12 +769,12 @@ async function renderTracker(){
     const cls=r.status!=="sent"?"":left<0?"over":left<=7?"soon":"";
     return `<tr><td><b>${esc(r.creditor)}</b><div class="acct">${esc(r.account_mask||"")}</div></td><td>${esc(r.bureau.toUpperCase())}</td><td class="acct">${esc((LETTERS.find(l=>l[0]===r.letter_type)||[,r.letter_type])[1])}</td><td class="due">${esc(r.sent_on)}</td><td class="due ${cls}">${r.status==="sent"?(left<0?Math.abs(left)+"d overdue":left+"d left"):esc(r.due_on)}</td>
     <td><select data-rid="${r.id}">${["sent","deleted","updated","verified","no_response"].map(s=>`<option value="${s}" ${r.status===s?"selected":""}>${({sent:"Waiting",deleted:"Deleted",updated:"Corrected",verified:"Verified — send round 2",no_response:"No response"})[s]}</option>`).join("")}</select></td></tr>`}).join("")}</tbody></table></div>
-  <p class="note">Verified? Send a Method of Verification letter. No response after 30 days? The bureau must delete the item — send a follow-up and file a CFPB complaint.</p>`;
+  <p class="note">Verified? Send a Method of Verification letter. If a response is overdue, check the date the bureau received your dispute and any applicable extension. Follow up or consider a CFPB complaint. Deletion is not automatic.</p>`;
   $$("[data-rid]").forEach(s=>s.onchange=async()=>{const {error}=await sb.from("d365_rounds").update({status:s.value}).eq("id",s.dataset.rid);toast(error?error.message:"Updated");renderTracker()});
 }
 sb.auth.getSession().then(({data})=>{session=data.session;refresh()});
 </script>
-<script src="https://calltwin.onrender.com/owner-signin.js" defer></script>
-<script src="owner-login.js" defer></script>
+
+
 </body>
 </html>
