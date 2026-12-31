@@ -11,7 +11,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{--bg:#0a0a0f;--bg2:#101018;--card:#13131c;--line:#24242f;--line2:#33333f;--tx:#ecebf2;--mut:#8d8c9c;--cy:#22d3ee;--vi:#a855f7;--rd:#ef4444;--yl:#fbbf24;--gn:#34d399;color-scheme:dark}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -436,9 +435,23 @@ html:not(.hsw-owner) [data-hsw-vip]{display:none!important}
 <div id="printArea"></div>
 
 <script>
-const SB_URL="https://lsxdlmrjrcivxwgfkpop.supabase.co";
-const SB_KEY="sb_publishable_J5jD9bSIjoKEwyR5b5S4oQ_B4RQYo9T";
-const sb=supabase.createClient(SB_URL,SB_KEY);
+// Accounts, plans, letters and the tracker run on the free HSW365 helper. After a quiet spell it takes about a minute to wake up.
+const API="https://hsw365-chat.onrender.com/d365";
+async function api(a,body={},hdr={}){
+  let r,slow=setTimeout(()=>toast("Waking up the server. This can take a minute."),5000);
+  try{
+    for(let i=0;;i++){
+      try{r=await fetch(API,{method:"POST",headers:{"content-type":"application/json",...hdr},body:JSON.stringify({...body,a,token:session?.access_token})});if(![502,503,504].includes(r.status)||i>=4)break}
+      catch(e){if(i>=4)return{status:0,error:{message:"Could not reach the server. Check your connection and try again."}}}
+      await new Promise(z=>setTimeout(z,4000));
+    }
+  }finally{clearTimeout(slow)}
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401&&session&&a!=="signin"&&a!=="letters")setSession(null);
+  return r.ok?{status:r.status,data:j}:{status:r.status,data:j,error:{message:j.error||"Something went wrong. Try again."}};
+}
+const SKEY="d365_session";
+function setSession(s){session=s?{access_token:s.token,user:{email:s.email}}:null;try{s?localStorage.setItem(SKEY,JSON.stringify(s)):localStorage.removeItem(SKEY)}catch{}}
 pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -617,17 +630,18 @@ $("#aGo").onclick=async()=>{
   if(!/^\S+@\S+\.\S+$/.test(email))return $("#aErr").textContent="Enter a valid email.";
   if(password.length<8)return $("#aErr").textContent="Password needs 8+ characters.";
   $("#aGo").disabled=true;
-  const r=mode==="in"?await sb.auth.signInWithPassword({email,password}):await sb.auth.signUp({email,password,options:{emailRedirectTo:location.origin+location.pathname}});
+  const r=await api(mode==="reset"?"reset":mode==="in"?"signin":"signup",{email,password,code:resetCode});
   $("#aGo").disabled=false;
   if(r.error)return $("#aErr").textContent=r.error.message;
-  if(!r.data.session){$("#aErr").innerHTML='<span class="ok">Check your email to confirm, then sign in.</span>';return}
+  setSession(r.data);if(mode==="reset"){resetCode="";history.replaceState(null,"",location.pathname);$("#aEmail").closest("div").classList.remove("hidden");$$("#mAuth .tabs button")[0].click()}
+  await refresh();
   shut("#mAuth");toast("Signed in");afterAuth?.();afterAuth=null;
 };
-$("#aReset").onclick=async()=>{const email=$("#aEmail").value.trim();if(!email)return $("#aErr").textContent="Enter your email first.";const {error}=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});$("#aErr").innerHTML=error?esc(error.message):'<span class="ok">Reset link sent.</span>'};
-async function signOut(){await sb.auth.signOut();toast("Signed out")}
+$("#aReset").onclick=async()=>{const email=$("#aEmail").value.trim();if(!email)return $("#aErr").textContent="Enter your email first.";const {error}=await api("forgot",{email});$("#aErr").innerHTML=error?esc(error.message):'<span class="ok">If that email has an account, a reset link is on its way.</span>'};
+async function signOut(){await api("signout");setSession(null);refresh();toast("Signed out")}
+let resetCode="";
 let afterAuth=null;
 const needAuth=fn=>{if(session||isOwner())return fn();afterAuth=fn;showJoin()};
-sb.auth.onAuthStateChange((_e,s)=>{session=s;refresh()});
 
 const isOwner=()=>!!window.HSW_OWNER;
 const ownerMember=()=>({...(member||{}),active:true,plan:"pro",owner:true,card_billing:false});
@@ -637,7 +651,8 @@ async function refresh(){
   $("#join").classList.toggle("hidden",signedIn);$("#heroScan").classList.toggle("hidden",!signedIn);
   if(!session){member=isOwner()?ownerMember():null;$("#navAuth").textContent="Sign in";$("#navAcct").innerHTML=isOwner()?VIP_PILL:"";renderItems();renderTracker();return}
   $("#navAuth").textContent="Sign out";
-  const {data,error}=await sb.rpc("d365_status");
+  const {data,error}=await api("status");
+  if(!session)return refresh();
   member=error?null:data;
   if(isOwner()){member=ownerMember();$("#navAcct").innerHTML=VIP_PILL;renderItems();renderTracker();return}
   $("#navAcct").innerHTML=member?`<span class="pill ${member.active?"on":""}">${member.active?member.plan:"No plan"}</span>`+(member.card_billing?` <a href="#" id="bill" class="acct">Billing</a>`:""):"";
@@ -654,17 +669,13 @@ $$("#mTabs button").forEach(b=>b.onclick=()=>{payMethod=b.dataset.m;$$("#mTabs b
 $$("[data-plan]").forEach(b=>b.onclick=()=>session?openPay(b.dataset.plan):showJoin(b.dataset.plan));
 $("#payClaim").onclick=async()=>{
   $("#pErr").textContent="";$("#payClaim").disabled=true;
-  const {error}=await sb.rpc("d365_pay_claim",{p_method:payMethod,p_ref:$("#payRef").value,p_plan:payPlan});
+  const {error,data}=await api("pay_claim",{method:payMethod,ref:$("#payRef").value,plan:payPlan});
   $("#payClaim").disabled=false;
   if(error)return $("#pErr").textContent=error.message;
-  shut("#mPay");toast("Payment logged. Your plan is active.");refresh();
+  shut("#mPay");toast(data.active?"Payment logged. Your plan is active.":"Payment logged. Your plan turns on as soon as we confirm it.");refresh();
 };
 $("#payCard").onclick=()=>billing("checkout");
-async function billing(a){
-  const r=await fetch(SB_URL+"/functions/v1/d365-billing",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+session.access_token},body:JSON.stringify({a,plan:payPlan,return_url:location.origin+location.pathname})});
-  const j=await r.json();if(j.url)location.href=j.url;else toast(j.error||"Billing unavailable")
-}
-fetch(SB_URL+"/functions/v1/d365-billing",{method:"POST",headers:{"content-type":"application/json"},body:'{"a":"status"}'}).then(r=>r.json()).then(j=>{cardOn=!!j.configured;if(window.jReady)jRender()}).catch(()=>{});
+const billing=()=>toast("Pay by Cash App or Zelle for now.");
 
 /* ---------- one-shot join (sign up + plan + pay in one card) ---------- */
 var jPlan="pro", jMethod="cashapp";
@@ -700,18 +711,15 @@ $("#jGo").onclick=async()=>{
   if(paid&&jMethod!=="card"&&ref.length<2)return $("#jErr").textContent=jMethod==="cashapp"?"Add your $cashtag so we can match your payment.":"Add the name on your Zelle account.";
   $("#jGo").disabled=true;
   try{
-    const r=await fetch(SB_URL+"/functions/v1/d365-signup",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email,password})});
-    const j=await r.json().catch(()=>({}));
-    if(j.error)throw new Error(j.error);
-    const si=await sb.auth.signInWithPassword({email,password});
-    if(si.error)throw new Error(j.exists?"That email already has an account. Check your password or tap Sign in.":si.error.message);
-    session=si.data.session;
+    let r=await api("signup",{email,password});
+    if(r.status===409){r=await api("signin",{email,password});if(r.error)throw new Error("That email already has an account. Check your password or tap Sign in.")}
+    if(r.error)throw new Error(r.error.message);
+    setSession(r.data);
     if(paid&&jMethod==="card"){payPlan=jPlan;return billing("checkout")}
     if(paid){
-      await sb.rpc("d365_status");
-      const {error}=await sb.rpc("d365_pay_claim",{p_method:jMethod,p_ref:ref,p_plan:jPlan});
+      const {error,data}=await api("pay_claim",{method:jMethod,ref,plan:jPlan});
       if(error&&!/already being confirmed/i.test(error.message))throw new Error(error.message);
-      toast("You're in. "+(jPlan==="pro"?"Pro":"Basic")+" is active.");
+      toast("You're in. "+(jPlan==="pro"?"Pro":"Basic")+(data&&!data.active?" turns on once we confirm your payment.":" is active."));
     }else toast("You're in. Upload your report to scan it free.");
     await refresh();
     if(afterAuth){const f=afterAuth;afterAuth=null;f()}else $("#app").scrollIntoView({behavior:"smooth"});
@@ -733,12 +741,11 @@ async function generate(){
   if(member.plan!=="pro"&&list.some(x=>LETTERS.find(l=>l[0]===x.letter)[2]))return openPay("pro","Some of your letters are Pro letters. Upgrade to unlock them.");
   const btn=$("#gen");btn.disabled=true;btn.innerHTML='<span class="spin"></span> Writing';
   try{
-    const hdr={"content-type":"application/json",authorization:"Bearer "+(session?session.access_token:SB_KEY)};
+    const hdr={};
     if(isOwner()&&window.HSW_OWNER_TOKEN)hdr["x-hsw-owner"]=window.HSW_OWNER_TOKEN;
-    const r=await fetch(SB_URL+"/functions/v1/d365-letters",{method:"POST",headers:hdr,body:JSON.stringify({profile:p,items:list.map(x=>({letter:x.letter,creditor:x.creditor,mask:x.mask,bureau:x.bureau,reason:x.reason,address:x.address,amount:x.amount,dofd:x.dofd,balance:x.balance,notes:x.notes}))})});
-    const j=await r.json();
+    const r=await api("letters",{profile:p,items:list.map(x=>({letter:x.letter,creditor:x.creditor,mask:x.mask,bureau:x.bureau,reason:x.reason,address:x.address,amount:x.amount,dofd:x.dofd,balance:x.balance,notes:x.notes}))},hdr),j=r.data||{};
     if(r.status===402)return openPay(j.error==="pro"?"pro":"basic","Pick a plan to unlock your letters.");
-    if(!r.ok)return toast(j.error||"Could not write letters");
+    if(r.error)return toast(r.error.message||"Could not write letters");
     lastLetters=j.letters;renderLetters();
   }finally{btn.disabled=false;btn.textContent="Generate letters"}
 }
@@ -771,7 +778,7 @@ async function logRounds(ls,btn){
     store.set(OWNER_ROUNDS,all);
     if(btn){btn.disabled=true;btn.textContent="Logged"}toast("Added to tracker");return renderTracker();
   }
-  const {error}=await sb.from("d365_rounds").insert(rows);
+  const {error}=await api("rounds_add",{rows});
   if(error)return toast(error.message);
   if(btn){btn.disabled=true;btn.textContent="Logged"}toast("Added to tracker");renderTracker();
 }
@@ -781,7 +788,7 @@ async function renderTracker(){
   if(!(member?.active&&member.plan==="pro"))return el.innerHTML='<div class="empty">The round tracker is part of Pro. <a href="#plans">See plans</a></div>';
   const local=ownerLocal();
   const byDate=(a,b)=>a.sent_on<b.sent_on?1:a.sent_on>b.sent_on?-1:0;
-  const {data,error}=local?{data:store.get(OWNER_ROUNDS,[]).slice().sort(byDate),error:null}:await sb.from("d365_rounds").select("*").order("sent_on",{ascending:false}).limit(300);
+  const {data,error}=local?{data:store.get(OWNER_ROUNDS,[]).slice().sort(byDate),error:null}:await api("rounds").then(r=>({data:r.data?.rows,error:r.error}));
   if(error)return el.innerHTML='<div class="empty">Could not load your rounds.</div>';
   if(!data.length)return el.innerHTML='<div class="empty">No rounds yet. Generate letters and press "Log mailed".</div>';
   const open=data.filter(r=>r.status==="sent").length,del=data.filter(r=>r.status==="deleted").length;
@@ -792,9 +799,11 @@ async function renderTracker(){
     return `<tr><td><b>${esc(r.creditor)}</b><div class="acct">${esc(r.account_mask||"")}</div></td><td>${esc(r.bureau.toUpperCase())}</td><td class="acct">${esc((LETTERS.find(l=>l[0]===r.letter_type)||[,r.letter_type])[1])}</td><td class="due">${esc(r.sent_on)}</td><td class="due ${cls}">${r.status==="sent"?(left<0?Math.abs(left)+"d overdue":left+"d left"):esc(r.due_on)}</td>
     <td><select data-rid="${r.id}">${["sent","deleted","updated","verified","no_response"].map(s=>`<option value="${s}" ${r.status===s?"selected":""}>${({sent:"Waiting",deleted:"Deleted",updated:"Corrected",verified:"Verified — send round 2",no_response:"No response"})[s]}</option>`).join("")}</select></td></tr>`}).join("")}</tbody></table></div>
   <p class="note">Verified? Send a Method of Verification letter. No response after 30 days? The bureau must delete the item — send a follow-up and file a CFPB complaint.</p>`;
-  $$("[data-rid]").forEach(s=>s.onchange=async()=>{if(local){const all=store.get(OWNER_ROUNDS,[]),row=all.find(x=>x.id===s.dataset.rid);if(row)row.status=s.value;store.set(OWNER_ROUNDS,all);toast("Updated");return renderTracker()}const {error}=await sb.from("d365_rounds").update({status:s.value}).eq("id",s.dataset.rid);toast(error?error.message:"Updated");renderTracker()});
+  $$("[data-rid]").forEach(s=>s.onchange=async()=>{if(local){const all=store.get(OWNER_ROUNDS,[]),row=all.find(x=>x.id===s.dataset.rid);if(row)row.status=s.value;store.set(OWNER_ROUNDS,all);toast("Updated");return renderTracker()}const {error}=await api("rounds_update",{id:s.dataset.rid,status:s.value});toast(error?error.message:"Updated");renderTracker()});
 }
-sb.auth.getSession().then(({data})=>{session=data.session;refresh()});
+{const s=store.get(SKEY,null);if(s?.token)session={access_token:s.token,user:{email:s.email}}}
+refresh();
+if(/^#reset=\w+$/.test(location.hash)){resetCode=location.hash.slice(7);mode="reset";$("#authTitle").textContent="Set a new password";$("#aGo").textContent="Save password";$("#aEmail").value="reset@reset.co";$("#aEmail").closest("div").classList.add("hidden");$("#aPass").autocomplete="new-password";open("#mAuth")}
 window.addEventListener("hsw-owner",()=>refresh());
 </script>
 <script src="owner-login.js?v=3" defer></script>
